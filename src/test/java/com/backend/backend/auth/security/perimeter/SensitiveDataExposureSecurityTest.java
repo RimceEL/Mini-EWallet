@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -87,6 +88,7 @@ public class SensitiveDataExposureSecurityTest extends SecurityIntegrationTestBa
 
         MvcResult result = mockMvc.perform(post(TOP_UP_URL)
                 .header("Authorization", "Bearer " + tokens.access())
+                .header("Idempotency-Key", UUID.randomUUID().toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"amount\":1000,\"description\":\"nap thu\"}"))
                 .andReturn();

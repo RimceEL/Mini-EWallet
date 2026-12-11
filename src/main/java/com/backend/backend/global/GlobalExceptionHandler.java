@@ -50,6 +50,8 @@ import com.backend.backend.transaction.customexception.NotUserTransaction;
 import com.backend.backend.transaction.customexception.TransactionError;
 import com.backend.backend.transaction.customexception.TransactionNotFound;
 import com.backend.backend.transaction.customexception.TransactionRecordError;
+import com.backend.backend.transaction.idempotency.customexception.IdempotencyConflictException;
+import com.backend.backend.transaction.idempotency.customexception.InvalidIdempotencyKeyException;
 import com.backend.backend.wallet.customexception.WalletNotFoundException;
 import com.backend.backend.wallet.customexception.WalletOpenedException;
 
@@ -69,7 +71,8 @@ public class GlobalExceptionHandler {
             InvalidOtpException.class,
             InvalidResetTokenException.class,
             InvalidTransactionException.class,
-            NotEnoughAmountException.class })
+            NotEnoughAmountException.class,
+            InvalidIdempotencyKeyException.class })
     public ResponseEntity<ErrorResponse> handleBadRequest(Exception ex, HttpServletRequest request) {
         return buildError(HttpStatus.BAD_REQUEST, ex.getMessage(), request);
     }
@@ -114,7 +117,8 @@ public class GlobalExceptionHandler {
             UserExistedException.class,
             WalletOpenedException.class,
             DuplicateTransactionException.class,
-            TransactionError.class })
+            TransactionError.class,
+            IdempotencyConflictException.class })
     public ResponseEntity<ErrorResponse> handleConflict(Exception ex, HttpServletRequest request) {
         return buildError(HttpStatus.CONFLICT, ex.getMessage(), request);
     }

@@ -7,22 +7,21 @@ import com.backend.backend.auth.model.User;
 import com.backend.backend.dto.ApiResponse;
 import com.backend.backend.transaction.dto.SendOtpRequest;
 import com.backend.backend.transaction.dto.TopUpRequest;
-import com.backend.backend.transaction.dto.TransactionRequest;
 import com.backend.backend.transaction.dto.TransactionResponse;
 import com.backend.backend.transaction.dto.TransferRequest;
 import com.backend.backend.transaction.dto.VerifyOtpRequest;
 import com.backend.backend.transaction.dto.VerifyTransactionRequest;
 import com.backend.backend.transaction.dto.WithdrawRequest;
-import com.backend.backend.wallet.WalletService;
+import com.backend.backend.transaction.idempotency.TransactionIdempotencyService;
 
 import lombok.RequiredArgsConstructor;
 
 import java.math.BigDecimal;
-import java.util.UUID;
 
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 
 @RestController
 @RequiredArgsConstructor
@@ -30,29 +29,35 @@ import org.springframework.web.bind.annotation.RequestBody;
 public class TransactionController {
     private final TransactionService transactionService;
     private final OtpTransactionService otpTransactionService;
-    private final WalletService walletService;
+    private final TransactionIdempotencyService transactionIdempotencyService;
 
     @PostMapping("/user/transaction/create/top-up")
-    public ApiResponse<TransactionResponse> createTopUp(@AuthenticationPrincipal User user,
+    public ApiResponse<TransactionResponse> createTopUp(
+            @AuthenticationPrincipal User user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody TopUpRequest request) {
-        Transaction record = createPending(user, TransactionType.TOP_UP, null,
+        Transaction record = createPending(user, idempotencyKey, TransactionType.TOP_UP, null,
                 request.getAmount(), request.getDescription());
         return new ApiResponse<>(0, "Success", TransactionResponse.from(record));
     }
 
     @PostMapping("/user/transaction/create/withdraw")
-    public ApiResponse<TransactionResponse> createWithdraw(@AuthenticationPrincipal User user,
+    public ApiResponse<TransactionResponse> createWithdraw(
+            @AuthenticationPrincipal User user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody WithdrawRequest request) {
-        Transaction record = createPending(user, TransactionType.WITHDRAW, null,
+        Transaction record = createPending(user, idempotencyKey, TransactionType.WITHDRAW, null,
                 request.getAmount(), request.getDescription());
         return new ApiResponse<>(0, "Success", TransactionResponse.from(record));
     }
 
     @PostMapping("/user/transaction/create/transfer")
-    public ApiResponse<TransactionResponse> createTransfer(@AuthenticationPrincipal User user,
+    public ApiResponse<TransactionResponse> createTransfer(
+            @AuthenticationPrincipal User user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody TransferRequest request) {
-        Transaction record = createPending(user, TransactionType.TRANSFER, request.getDestinationWalletId(),
-                request.getAmount(), request.getDescription());
+        Transaction record = createPending(user, idempotencyKey, TransactionType.TRANSFER,
+                request.getDestinationWalletId(), request.getAmount(), request.getDescription());
         return new ApiResponse<>(0, "Success", TransactionResponse.from(record));
     }
 
@@ -82,15 +87,31 @@ public class TransactionController {
         return new ApiResponse<>(0, "Success", TransactionResponse.from(transaction));
     }
 
-    private Transaction createPending(User user, TransactionType type, String destinationWalletId,
-            BigDecimal amount, String description) {
-        String sourceWalletId = walletService.getWalletDetails(user.getEmail()).getId();
-        String destWalletId = type == TransactionType.TRANSFER ? destinationWalletId : sourceWalletId;
-        String referenceId = UUID.randomUUID().toString();
+    // Phiên bản cũ không có idempotency-key xu li tao trung giao dich
+    // private Transaction createPending(User user, TransactionType type, String
+    // destinationWalletId,
+    // BigDecimal amount, String description) {
+    // String sourceWalletId =
+    // walletService.getWalletDetails(user.getEmail()).getId();
+    // String destWalletId = type == TransactionType.TRANSFER ? destinationWalletId
+    // : sourceWalletId;
+    // String referenceId = UUID.randomUUID().toString();
 
-        transactionService.transactionRecord(transactionService.toTransaction(
-                new TransactionRequest(referenceId, type, sourceWalletId, destWalletId, amount, description)));
-        return transactionService.findTransactionByRefId(referenceId);
+    // transactionService.transactionRecord(transactionService.toTransaction(
+    // new TransactionRequest(referenceId, type, sourceWalletId, destWalletId,
+    // amount, description)));
+    // return transactionService.findTransactionByRefId(referenceId);
+    // }
+
+    private Transaction createPending(
+            User user,
+            String idempotencyKey,
+            TransactionType type,
+            String destinationWalletId,
+            BigDecimal amount,
+            String description) {
+        return transactionIdempotencyService.createPendingWithIdempotency(
+                user, idempotencyKey, type, destinationWalletId, amount, description);
     }
 
 }

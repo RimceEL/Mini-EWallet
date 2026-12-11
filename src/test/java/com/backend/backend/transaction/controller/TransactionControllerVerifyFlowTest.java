@@ -45,7 +45,7 @@ import com.backend.backend.transaction.TransactionService;
 import com.backend.backend.transaction.TransactionStatus;
 import com.backend.backend.transaction.TransactionType;
 import com.backend.backend.transaction.customexception.TransactionNotFound;
-import com.backend.backend.wallet.WalletService;
+import com.backend.backend.transaction.idempotency.TransactionIdempotencyService;
 
 @WebMvcTest(TransactionController.class)
 @AutoConfigureMockMvc(addFilters = false)
@@ -60,7 +60,7 @@ public class TransactionControllerVerifyFlowTest {
     private OtpTransactionService otpTransactionService;
 
     @MockitoBean
-    private WalletService walletService;
+    private TransactionIdempotencyService transactionIdempotencyService;
 
     @MockitoBean
     private JwtAuthenticationFilter jwtAuthenticationFilter;

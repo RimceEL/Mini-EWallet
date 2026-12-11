@@ -41,6 +41,7 @@ import com.backend.backend.transaction.customexception.DuplicateTransactionExcep
 import com.backend.backend.transaction.customexception.ExceedPendingException;
 import com.backend.backend.transaction.customexception.TransactionError;
 import com.backend.backend.transaction.customexception.TransactionRecordError;
+import com.backend.backend.transaction.idempotency.IdempotencyKeyRepository;
 import com.zaxxer.hikari.HikariDataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,7 +52,7 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
 
     @TestConfiguration(proxyBeanMethods = false)
     @EnableTransactionManagement
-    @Import({ TransactionRepository.class, TransactionService.class })
+    @Import({ TransactionRepository.class, IdempotencyKeyRepository.class, TransactionService.class })
     static class Config {
 
         @Bean(destroyMethod = "close")

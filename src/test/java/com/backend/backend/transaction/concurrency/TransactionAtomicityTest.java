@@ -23,6 +23,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -38,6 +39,8 @@ import com.backend.backend.transaction.TransactionStatus;
 import com.backend.backend.transaction.TransactionType;
 import com.backend.backend.transaction.customexception.TransactionError;
 import com.backend.backend.transaction.customexception.TransactionRecordError;
+import com.backend.backend.transaction.idempotency.IdempotencyKeyRepository;
+import com.backend.backend.transaction.idempotency.customexception.IdempotencyKeyDuplicateException;
 import com.zaxxer.hikari.HikariDataSource;
 
 @SpringJUnitConfig(TransactionAtomicityTest.Config.class)
@@ -46,7 +49,7 @@ public class TransactionAtomicityTest extends MySqlIntegrationTestBase {
 
     @TestConfiguration(proxyBeanMethods = false)
     @EnableTransactionManagement
-    @Import({ TransactionRepository.class, TransactionService.class })
+    @Import({ TransactionRepository.class, IdempotencyKeyRepository.class, TransactionService.class })
     static class Config {
 
         @Bean(destroyMethod = "close")
@@ -71,17 +74,21 @@ public class TransactionAtomicityTest extends MySqlIntegrationTestBase {
     @MockitoSpyBean
     private TransactionRepository transactionRepository;
 
+    @MockitoSpyBean
+    private IdempotencyKeyRepository idempotencyKeyRepository;
+
     @BeforeEach
     void resetState() {
-        reset(transactionRepository);
+        reset(transactionRepository, idempotencyKeyRepository);
     }
 
-    private void createWalletWithId(String walletId, String balance, int pending) {
+    private String createWalletWithId(String walletId, String balance, int pending) {
         String email = walletId + "-" + UUID.randomUUID() + "@test.com";
         jdbc.update("INSERT INTO users (email, password) VALUES (?, ?)", email, "hash");
         String userId = jdbc.queryForObject("SELECT id FROM users WHERE email = ?", String.class, email);
         jdbc.update("INSERT INTO wallets (id, user_id, balance, status, pending) VALUES (?, ?, ?, 'ACTIVE', ?)",
                 walletId, userId, new BigDecimal(balance), pending);
+        return userId;
     }
 
     private Transaction seedPendingTransfer(String sourceId, String destId, String amount) {
@@ -178,5 +185,63 @@ public class TransactionAtomicityTest extends MySqlIntegrationTestBase {
                 .isInstanceOf(TransactionRecordError.class);
 
         assertThat(pendingOf("wallet-a")).isZero();
+    }
+
+    @Test
+    @DisplayName("transactionRecordWithIdempotency: lỗi MySQL tại bước insert idempotency_keys => rollback cả transactions lẫn pending")
+    void transactionRecordWithIdempotency_whenIdemInsertFails_rollsBackTransactionAndPending() {
+        String userId = createWalletWithId("wallet-a", "1000", 0);
+        String refId = UUID.randomUUID().toString();
+        String hash = "a".repeat(64);
+        Transaction tx = Transaction.builder()
+                .referenceId(refId)
+                .type(TransactionType.TOP_UP)
+                .status(TransactionStatus.PENDING)
+                .sourceWalletId("wallet-a")
+                .destinationWalletId("wallet-a")
+                .amount(new BigDecimal("500"))
+                .description("test")
+                .build();
+
+        doThrow(new DataAccessResourceFailureException("simulated MySQL drop on idempotency_keys"))
+                .when(idempotencyKeyRepository).insert(userId, "idem-fail-1", hash, refId, 30);
+
+        assertThatThrownBy(() -> transactionService.transactionRecordWithIdempotency(
+                tx, userId, "idem-fail-1", hash, 30))
+                .isInstanceOf(TransactionRecordError.class);
+
+        assertThat(pendingOf("wallet-a")).isZero();
+        Integer txCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM transactions WHERE reference_id = ?", Integer.class, refId);
+        assertThat(txCount).isZero();
+    }
+
+    @Test
+    @DisplayName("transactionRecordWithIdempotency: trùng PK idempotency_keys lúc race => ném IdempotencyKeyDuplicateException và rollback sạch transactions + pending")
+    void transactionRecordWithIdempotency_whenIdemInsertDuplicates_rollsBackTransactionAndPending() {
+        String userId = createWalletWithId("wallet-a", "1000", 0);
+        String refId = UUID.randomUUID().toString();
+        String hash = "b".repeat(64);
+        Transaction tx = Transaction.builder()
+                .referenceId(refId)
+                .type(TransactionType.TOP_UP)
+                .status(TransactionStatus.PENDING)
+                .sourceWalletId("wallet-a")
+                .destinationWalletId("wallet-a")
+                .amount(new BigDecimal("500"))
+                .description("test")
+                .build();
+
+        doThrow(new DuplicateKeyException("duplicate PK on race"))
+                .when(idempotencyKeyRepository).insert(userId, "idem-dup-1", hash, refId, 30);
+
+        assertThatThrownBy(() -> transactionService.transactionRecordWithIdempotency(
+                tx, userId, "idem-dup-1", hash, 30))
+                .isInstanceOf(IdempotencyKeyDuplicateException.class);
+
+        assertThat(pendingOf("wallet-a")).isZero();
+        Integer txCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM transactions WHERE reference_id = ?", Integer.class, refId);
+        assertThat(txCount).isZero();
     }
 }

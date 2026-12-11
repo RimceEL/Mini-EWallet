@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -51,6 +52,7 @@ public class TransactionIdorSecurityTest extends SecurityIntegrationTestBase {
         private static final String OPEN_WALLET_URL = "/api/v1/user/open-wallet";
         private static final String WALLET_URL = "/api/v1/user/wallet-details";
 
+        private static final List<String> CREATE_URLS = List.of(TOP_UP_URL, WITHDRAW_URL, TRANSFER_URL);
         private static final List<String> VERIFY_ENDPOINTS = List.of("send-otp", "verify-otp", "execute");
         private static final int RACE_ATTACKERS = 7;
 
@@ -337,6 +339,9 @@ public class TransactionIdorSecurityTest extends SecurityIntegrationTestBase {
                 var req = post(url)
                                 .header("Authorization", "Bearer " + accessToken)
                                 .contentType(MediaType.APPLICATION_JSON);
+                if (CREATE_URLS.contains(url)) {
+                        req.header("Idempotency-Key", UUID.randomUUID().toString());
+                }
                 if (json != null && !json.isEmpty()) {
                         req.content(json);
                 }

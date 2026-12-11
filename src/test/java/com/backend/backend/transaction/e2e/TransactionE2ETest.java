@@ -555,10 +555,75 @@ public class TransactionE2ETest extends SecurityIntegrationTestBase {
                 assertThat(pendingOf(walletA)).isZero();
         }
 
+        @Test
+        @DisplayName("E2E Idempotency: thiếu hoặc rỗng header Idempotency-Key => 400, không tạo giao dịch hay pending")
+        void e2e_missingOrBlankIdempotencyKey_returns400() throws Exception {
+                MvcResult missing = postWithIdempotencyKey(TOP_UP_URL, tokensA.access(), null,
+                                "{\"amount\":100000,\"description\":\"no key\"}");
+                MvcResult blank = postWithIdempotencyKey(TOP_UP_URL, tokensA.access(), "   ",
+                                "{\"amount\":100000,\"description\":\"blank key\"}");
+
+                assertThat(statusOf(missing)).as(body(missing)).isEqualTo(400);
+                assertThat(statusOf(blank)).as(body(blank)).isEqualTo(400);
+                assertNoResidue(walletA);
+        }
+
+        @Test
+        @DisplayName("E2E Idempotency: gửi lại đúng key và payload trả về cùng referenceId, không tăng pending; đổi payload với cùng key trả 409")
+        void e2e_idempotencyReplayAndPayloadMismatch() throws Exception {
+                String key = UUID.randomUUID().toString();
+                String payload = "{\"amount\":150000,\"description\":\"nap idem\"}";
+
+                MvcResult first = postWithIdempotencyKey(TOP_UP_URL, tokensA.access(), key, payload);
+                MvcResult replay = postWithIdempotencyKey(TOP_UP_URL, tokensA.access(), key, payload);
+                MvcResult mismatch = postWithIdempotencyKey(TOP_UP_URL, tokensA.access(), key,
+                                "{\"amount\":200000,\"description\":\"nap idem\"}");
+
+                assertThat(statusOf(first)).as(body(first)).isEqualTo(200);
+                assertThat(statusOf(replay)).as(body(replay)).isEqualTo(200);
+                assertThat(jsonString(replay, "$.data.referenceId"))
+                                .isEqualTo(jsonString(first, "$.data.referenceId"));
+                assertThat(statusOf(mismatch)).as(body(mismatch)).isEqualTo(409);
+                assertThat(pendingOf(walletA)).isEqualTo(1);
+                assertThat(txCount(walletA)).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("E2E Race Condition Idempotency: 10 request HTTP cùng Idempotency-Key bắn đồng thời => chỉ tạo đúng 1 giao dịch, pending = 1")
+        void e2e_concurrentCreateSameIdempotencyKey_createsExactlyOneTransaction() throws Exception {
+                String sharedKey = UUID.randomUUID().toString();
+                String payload = "{\"amount\":200000,\"description\":\"double click race\"}";
+
+                List<MvcResult> results = runConcurrently(10,
+                                () -> postWithIdempotencyKey(TOP_UP_URL, tokensA.access(), sharedKey, payload));
+
+                List<String> returnedRefIds = new ArrayList<>();
+                for (MvcResult res : results) {
+                        int code = statusOf(res);
+                        assertThat(code).as(body(res)).isIn(200, 409);
+                        if (code == 200) {
+                                returnedRefIds.add(jsonString(res, "$.data.referenceId"));
+                        }
+                }
+                assertThat(returnedRefIds).isNotEmpty();
+                assertThat(Set.copyOf(returnedRefIds)).hasSize(1);
+                assertThat(pendingOf(walletA)).isEqualTo(1);
+                assertThat(txCount(walletA)).isEqualTo(1);
+        }
+
         private MvcResult postWithToken(String url, String accessToken, String json) throws Exception {
+                String key = CREATE_URLS.contains(url) ? UUID.randomUUID().toString() : null;
+                return postWithIdempotencyKey(url, accessToken, key, json);
+        }
+
+        private MvcResult postWithIdempotencyKey(String url, String accessToken, String idempotencyKey, String json)
+                        throws Exception {
                 var req = post(url)
                                 .header("Authorization", "Bearer " + accessToken)
                                 .contentType(MediaType.APPLICATION_JSON);
+                if (idempotencyKey != null) {
+                        req.header("Idempotency-Key", idempotencyKey);
+                }
                 if (json != null && !json.isEmpty()) {
                         req.content(json);
                 }
