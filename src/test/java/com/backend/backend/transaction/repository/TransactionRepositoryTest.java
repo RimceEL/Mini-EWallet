@@ -244,6 +244,59 @@ public class TransactionRepositoryTest extends MySqlIntegrationTestBase {
     }
 
     @Test
+    @DisplayName("lockWalletForUpdate: trả đúng id, status, balance khi tồn tại; trả empty khi không tồn tại")
+    void lockWalletForUpdate_returnsSnapshotOrEmpty() {
+        String active = createWallet("1500", "ACTIVE", 0);
+        String locked = createWallet("500", "LOCKED", 0);
+
+        Optional<TransactionRepository.WalletLockSnapshot> activeSnap = repo.lockWalletForUpdate(active);
+        assertThat(activeSnap).isPresent();
+        assertThat(activeSnap.get().id()).isEqualTo(active);
+        assertThat(activeSnap.get().status()).isEqualTo("ACTIVE");
+        assertThat(activeSnap.get().balance()).isEqualByComparingTo("1500");
+
+        Optional<TransactionRepository.WalletLockSnapshot> lockedSnap = repo.lockWalletForUpdate(locked);
+        assertThat(lockedSnap).isPresent();
+        assertThat(lockedSnap.get().status()).isEqualTo("LOCKED");
+        assertThat(lockedSnap.get().balance()).isEqualByComparingTo("500");
+
+        assertThat(repo.lockWalletForUpdate("non-existent-wallet")).isEmpty();
+    }
+
+    @ParameterizedTest(name = "nguồn={0}, đích={1}")
+    @CsvSource({ "wallet-a, wallet-b", "wallet-b, wallet-a" })
+    @DisplayName("lockWalletsForTransfer: dù source < dest hay source > dest vẫn trả đúng source và dest")
+    void lockWalletsForTransfer_mapsSourceAndDestCorrectlyRegardlessOfOrder(String srcId, String dstId) {
+        createWalletWithId(srcId, "1200", "ACTIVE");
+        createWalletWithId(dstId, "300", "LOCKED");
+
+        TransactionRepository.LockedTransferWallets locked = repo.lockWalletsForTransfer(srcId, dstId);
+
+        assertThat(locked.source()).isNotNull();
+        assertThat(locked.dest()).isNotNull();
+        assertThat(locked.source().id()).isEqualTo(srcId);
+        assertThat(locked.source().status()).isEqualTo("ACTIVE");
+        assertThat(locked.source().balance()).isEqualByComparingTo("1200");
+        assertThat(locked.dest().id()).isEqualTo(dstId);
+        assertThat(locked.dest().status()).isEqualTo("LOCKED");
+        assertThat(locked.dest().balance()).isEqualByComparingTo("300");
+    }
+
+    @Test
+    @DisplayName("lockWalletsForTransfer: ví không tồn tại thì snapshot tương ứng là null, không ném exception")
+    void lockWalletsForTransfer_whenWalletMissing_returnsNullField() {
+        createWalletWithId("wallet-a", "1000", "ACTIVE");
+
+        TransactionRepository.LockedTransferWallets missingDest = repo.lockWalletsForTransfer("wallet-a", "wallet-z");
+        assertThat(missingDest.source()).isNotNull();
+        assertThat(missingDest.dest()).isNull();
+
+        TransactionRepository.LockedTransferWallets missingSrc = repo.lockWalletsForTransfer("wallet-z", "wallet-a");
+        assertThat(missingSrc.source()).isNull();
+        assertThat(missingSrc.dest()).isNotNull();
+    }
+
+    @Test
     @DisplayName("transactionRecord & findTransactionByRefId: luôn ghi status PENDING bất kể đầu vào và đọc lại đủ trường")
     void transactionRecord_forcesPendingStatus_andRoundTrips() {
         String w = createWallet("1000", "ACTIVE", 0);

@@ -41,29 +41,32 @@ public class TransactionService {
         return transactionRepository.isUserWallet(walletId, email);
     }
 
-    @Transactional
-    public void transactionRecord(Transaction transaction) {
-        validate(transaction);
-        precheck(transaction);
-        try {
-            if (!transactionRepository.increasePending(transaction.getSourceWalletId()))
-                throw new ExceedPendingException("Vượt ngưỡng giao dịch được phép treo cho phép");
-            if (!transactionRepository.transactionRecord(transaction)) {
-                throw new TransactionError("");
-            }
-        } catch (ExceedPendingException e) {
-            throw e;
-        } catch (DuplicateKeyException e) {
-            throw new DuplicateTransactionException(
-                    "Giao dịch đã tồn tại: " + transaction.getReferenceId());
-        } catch (DataIntegrityViolationException e) {
-            throw new InvalidTransactionException(
-                    "Dữ liệu giao dịch không hợp lệ hoặc ví không tồn tại");
-        } catch (DataAccessException | TransactionError e) {
-            log.error("Không thể ghi giao dịch {}", transaction.getReferenceId(), e.getMessage());
-            throw new TransactionRecordError("Không thể ghi giao dịch, vui lòng thử lại sau");
-        }
-    }
+    // @Transactional
+    // public void transactionRecord(Transaction transaction) {
+    // validate(transaction);
+    // precheck(transaction);
+    // try {
+    // if (!transactionRepository.increasePending(transaction.getSourceWalletId()))
+    // throw new ExceedPendingException("Vượt ngưỡng giao dịch được phép treo cho
+    // phép");
+    // if (!transactionRepository.transactionRecord(transaction)) {
+    // throw new TransactionError("");
+    // }
+    // } catch (ExceedPendingException e) {
+    // throw e;
+    // } catch (DuplicateKeyException e) {
+    // throw new DuplicateTransactionException(
+    // "Giao dịch đã tồn tại: " + transaction.getReferenceId());
+    // } catch (DataIntegrityViolationException e) {
+    // throw new InvalidTransactionException(
+    // "Dữ liệu giao dịch không hợp lệ hoặc ví không tồn tại");
+    // } catch (DataAccessException | TransactionError e) {
+    // log.error("Không thể ghi giao dịch {}", transaction.getReferenceId(),
+    // e.getMessage());
+    // throw new TransactionRecordError("Không thể ghi giao dịch, vui lòng thử lại
+    // sau");
+    // }
+    // }
 
     @Transactional
     public void execute(Transaction transaction) {
@@ -99,8 +102,8 @@ public class TransactionService {
         if (idempotencyKeyRepository.findByUserIdAndKey(userId, idempotencyKey).isPresent()) {
             throw new IdempotencyKeyDuplicateException("Trùng Idempotency-Key");
         }
-        precheck(transaction);
         try {
+            lockAndPrecheck(transaction);
             if (!transactionRepository.increasePending(transaction.getSourceWalletId()))
                 throw new ExceedPendingException("Vượt ngưỡng giao dịch được phép treo cho phép");
             if (!transactionRepository.transactionRecord(transaction)) {
@@ -168,26 +171,64 @@ public class TransactionService {
         }
     }
 
-    private void precheck(Transaction t) {
+    // private void precheck(Transaction t) {
+    // switch (t.getType()) {
+    // case TOP_UP -> requireActive(t.getSourceWalletId(), "Ví không tồn tại hoặc
+    // không hoạt động");
+    // case WITHDRAW -> requireCanDebit(t);
+    // case TRANSFER -> {
+    // requireCanDebit(t);
+    // requireActive(t.getDestinationWalletId(), "Ví nhận không tồn tại hoặc không
+    // hoạt động");
+    // }
+    // default -> {
+    // }
+    // }
+    // }
+
+    // private void requireActive(String walletId, String msg) {
+    // if (!transactionRepository.isActiveWallet(walletId))
+    // throw new InvalidTransactionException(msg);
+    // }
+
+    // private void requireCanDebit(Transaction t) {
+    // if (!transactionRepository.canDebit(t.getSourceWalletId(), t.getAmount()))
+    // throw new NotEnoughAmountException("Số dư không đủ hoặc ví không hoạt động");
+    // }
+
+    private void lockAndPrecheck(Transaction t) {
         switch (t.getType()) {
-            case TOP_UP -> requireActive(t.getSourceWalletId(), "Ví không tồn tại hoặc không hoạt động");
-            case WITHDRAW -> requireCanDebit(t);
+            case TOP_UP -> {
+                TransactionRepository.WalletLockSnapshot source = transactionRepository
+                        .lockWalletForUpdate(t.getSourceWalletId())
+                        .orElse(null);
+                requireActiveSnapshot(source, "Ví không tồn tại hoặc không hoạt động");
+            }
+            case WITHDRAW -> {
+                TransactionRepository.WalletLockSnapshot source = transactionRepository
+                        .lockWalletForUpdate(t.getSourceWalletId())
+                        .orElse(null);
+                requireCanDebitSnapshot(source, t.getAmount());
+            }
             case TRANSFER -> {
-                requireCanDebit(t);
-                requireActive(t.getDestinationWalletId(), "Ví nhận không tồn tại hoặc không hoạt động");
+                TransactionRepository.LockedTransferWallets locked = transactionRepository
+                        .lockWalletsForTransfer(t.getSourceWalletId(), t.getDestinationWalletId());
+                requireCanDebitSnapshot(locked.source(), t.getAmount());
+                requireActiveSnapshot(locked.dest(), "Ví nhận không tồn tại hoặc không hoạt động");
             }
             default -> {
             }
         }
     }
 
-    private void requireActive(String walletId, String msg) {
-        if (!transactionRepository.isActiveWallet(walletId))
+    private void requireActiveSnapshot(TransactionRepository.WalletLockSnapshot wallet, String msg) {
+        if (wallet == null || !"ACTIVE".equals(wallet.status()))
             throw new InvalidTransactionException(msg);
     }
 
-    private void requireCanDebit(Transaction t) {
-        if (!transactionRepository.canDebit(t.getSourceWalletId(), t.getAmount()))
+    private void requireCanDebitSnapshot(TransactionRepository.WalletLockSnapshot wallet, BigDecimal amount) {
+        if (wallet == null || !"ACTIVE".equals(wallet.status())
+                || wallet.balance() == null || wallet.balance().compareTo(amount) < 0)
             throw new NotEnoughAmountException("Số dư không đủ hoặc ví không hoạt động");
     }
 

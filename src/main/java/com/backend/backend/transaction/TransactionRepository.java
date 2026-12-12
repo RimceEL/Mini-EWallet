@@ -168,4 +168,34 @@ public class TransactionRepository {
         jdbcTemplate.update(sql, n, walletId);
     }
 
+    public record WalletLockSnapshot(String id, String status, BigDecimal balance) {
+    }
+
+    public record LockedTransferWallets(WalletLockSnapshot source, WalletLockSnapshot dest) {
+    }
+
+    public Optional<WalletLockSnapshot> lockWalletForUpdate(String walletId) {
+        String sql = "SELECT id, status, balance FROM wallets WHERE id = ? FOR UPDATE";
+        return jdbcTemplate.query(sql,
+                (rs, i) -> new WalletLockSnapshot(
+                        rs.getString("id"),
+                        rs.getString("status"),
+                        rs.getBigDecimal("balance")),
+                walletId)
+                .stream()
+                .findFirst();
+    }
+
+    public LockedTransferWallets lockWalletsForTransfer(String sourceWalletId, String destWalletId) {
+        boolean sourceFirst = sourceWalletId.compareTo(destWalletId) < 0;
+        String firstId = sourceFirst ? sourceWalletId : destWalletId;
+        String secondId = sourceFirst ? destWalletId : sourceWalletId;
+
+        WalletLockSnapshot first = lockWalletForUpdate(firstId).orElse(null);
+        WalletLockSnapshot second = lockWalletForUpdate(secondId).orElse(null);
+
+        return sourceFirst
+                ? new LockedTransferWallets(first, second)
+                : new LockedTransferWallets(second, first);
+    }
 }

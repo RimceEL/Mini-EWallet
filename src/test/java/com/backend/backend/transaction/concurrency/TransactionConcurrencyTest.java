@@ -41,6 +41,7 @@ import com.backend.backend.transaction.customexception.DuplicateTransactionExcep
 import com.backend.backend.transaction.customexception.ExceedPendingException;
 import com.backend.backend.transaction.customexception.TransactionError;
 import com.backend.backend.transaction.customexception.TransactionRecordError;
+import com.backend.backend.transaction.idempotency.IdempotencyHashUtil;
 import com.backend.backend.transaction.idempotency.IdempotencyKeyRepository;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -174,6 +175,16 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
                 referenceId);
     }
 
+    protected String userIdOf(String walletId) {
+        return jdbc.queryForObject("SELECT user_id FROM wallets WHERE id = ?", String.class, walletId);
+    }
+
+    protected static String hashOf(Transaction tx) {
+        return IdempotencyHashUtil.computeRequestHash(
+                tx.getType(), tx.getSourceWalletId(), tx.getDestinationWalletId(), tx.getAmount(),
+                tx.getDescription());
+    }
+
     protected BigDecimal totalBalance(String... walletIds) {
         BigDecimal total = BigDecimal.ZERO;
         for (String id : walletIds) {
@@ -269,10 +280,13 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
     @DisplayName("Ghi giao dịch: 8 luồng cùng referenceId => đúng 1 bản ghi, 7 luồng Duplicate, pending = 1")
     void record_sameReferenceId_createsExactlyOne() throws Exception {
         String wallet = createWallet(BigDecimal.valueOf(1_000_000));
+        String userId = userIdOf(wallet);
         Transaction tx = newTransaction(TransactionType.TOP_UP, wallet, wallet, THOUSAND);
+        String hash = hashOf(tx);
 
         var results = runConcurrently(8, () -> {
-            transactionService.transactionRecord(tx);
+            transactionService.transactionRecordWithIdempotency(
+                    tx, userId, "same-ref-" + UUID.randomUUID(), hash, 30);
             return null;
         });
 
@@ -286,9 +300,12 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
     @DisplayName("Ghi giao dịch: 20 giao dịch khác nhau cùng một ví => đúng 5 được ghi, pending không vượt 5")
     void record_manyDistinct_neverExceedsPendingLimit() throws Exception {
         String wallet = createWallet(BigDecimal.valueOf(1_000_000));
+        String userId = userIdOf(wallet);
 
         var results = runConcurrently(20, () -> {
-            transactionService.transactionRecord(newTransaction(TransactionType.TOP_UP, wallet, wallet, THOUSAND));
+            Transaction tx = newTransaction(TransactionType.TOP_UP, wallet, wallet, THOUSAND);
+            transactionService.transactionRecordWithIdempotency(
+                    tx, userId, "distinct-" + UUID.randomUUID(), hashOf(tx), 30);
             return null;
         });
 
@@ -473,9 +490,10 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
     }
 
     @RepeatedTest(15)
-    @DisplayName("Ghi giao dịch mới chạy đua với expirePending => bộ đếm pending luôn khớp số giao dịch PENDING thật")
+    @DisplayName("Ghi giao dịch mới (idempotency) chạy đua với expirePending => bộ đếm pending luôn khớp số giao dịch PENDING thật")
     void record_vs_expirePending_pendingCounterStaysConsistent() throws Exception {
         String wallet = createWallet(BigDecimal.valueOf(1_000_000));
+        String userId = userIdOf(wallet);
         setPending(wallet, 5);
         for (int i = 0; i < 5; i++) {
             seedPendingTransaction(TransactionType.TOP_UP, wallet, wallet, THOUSAND, 31);
@@ -484,8 +502,9 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
         List<Callable<Object>> tasks = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
             tasks.add(() -> {
-                transactionService.transactionRecord(
-                        newTransaction(TransactionType.TOP_UP, wallet, wallet, THOUSAND));
+                Transaction tx = newTransaction(TransactionType.TOP_UP, wallet, wallet, THOUSAND);
+                transactionService.transactionRecordWithIdempotency(
+                        tx, userId, "exp-topup-" + UUID.randomUUID(), hashOf(tx), 30);
                 return null;
             });
         }
@@ -507,6 +526,61 @@ public class TransactionConcurrencyTest extends MySqlIntegrationTestBase {
 
         assertThat(pendingOf(wallet)).isEqualTo(countBySourceAndStatus(wallet, "PENDING"));
         assertThat(pendingOf(wallet)).isBetween(0, 5);
+    }
+
+    @RepeatedTest(15)
+    @DisplayName("TRANSFER hai chiều A<->B chạy đua với expirePending => không rò rỉ DataAccessException thô, pending khớp số PENDING thật")
+    void recordTransfer_bidirectional_vs_expirePending_pendingConsistentAndNoUnhandledErrors() throws Exception {
+        String walletA = createWallet(BigDecimal.valueOf(1_000_000));
+        String walletB = createWallet(BigDecimal.valueOf(1_000_000));
+        String userA = userIdOf(walletA);
+        String userB = userIdOf(walletB);
+
+        setPending(walletA, 5);
+        setPending(walletB, 5);
+        for (int i = 0; i < 5; i++) {
+            seedPendingTransaction(TransactionType.TRANSFER, walletA, walletB, THOUSAND, 31);
+            seedPendingTransaction(TransactionType.TRANSFER, walletB, walletA, THOUSAND, 31);
+        }
+
+        List<Callable<Object>> tasks = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            tasks.add(() -> {
+                Transaction tx = newTransaction(TransactionType.TRANSFER, walletA, walletB, THOUSAND);
+                transactionService.transactionRecordWithIdempotency(
+                        tx, userA, "exp-ab-" + UUID.randomUUID(), hashOf(tx), 30);
+                return null;
+            });
+            tasks.add(() -> {
+                Transaction tx = newTransaction(TransactionType.TRANSFER, walletB, walletA, THOUSAND);
+                transactionService.transactionRecordWithIdempotency(
+                        tx, userB, "exp-ba-" + UUID.randomUUID(), hashOf(tx), 30);
+                return null;
+            });
+        }
+        tasks.add(() -> transactionRepository.expirePending(30));
+        tasks.add(() -> transactionRepository.expirePending(30));
+
+        var results = runConcurrently(tasks);
+
+        for (int i = 0; i < 8; i++) {
+            var outcome = results.get(i);
+            if (!outcome.ok()) {
+                assertThat(outcome.error()).isInstanceOfAny(ExceedPendingException.class,
+                        TransactionRecordError.class);
+            }
+        }
+        for (int i = 8; i < 10; i++) {
+            var expireOutcome = results.get(i);
+            if (!expireOutcome.ok()) {
+                assertThat(expireOutcome.error()).isInstanceOf(PessimisticLockingFailureException.class);
+            }
+        }
+
+        assertThat(pendingOf(walletA)).isEqualTo(countBySourceAndStatus(walletA, "PENDING"));
+        assertThat(pendingOf(walletB)).isEqualTo(countBySourceAndStatus(walletB, "PENDING"));
+        assertThat(pendingOf(walletA)).isBetween(0, 5);
+        assertThat(pendingOf(walletB)).isBetween(0, 5);
     }
 
     @Test
